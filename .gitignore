@@ -1,13 +1,35 @@
-cat > .gitignore << 'EOF'
+
+# Frontend
 node_modules/
 dist/
+
+# Python
 __pycache__/
+**/__pycache__/
 *.pyc
+*.pyo
+
+# Virtual environments
 .venv/
 venv/
+**/.venv/
+**/venv/
+
+# Environment variables / secrets
 .env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+
+# Databases and local storage
 *.db
 chroma_db/
+**/chroma_db/
+
+# Generated cache
 data/cache/*
 !data/cache/.gitkeep
+
+# OS files
 .DS_Store

@@ -37,7 +37,7 @@ class BidderCreate(BaseModel):
 
 
 class ComplianceRequest(BaseModel):
-    bidder_id: int
+    bidder_id: str
 
 
 # -----------------------------
@@ -97,75 +97,21 @@ def create_bidder(
 # Compliance endpoint
 # -----------------------------
 
+
 @app.post("/compliance/check")
-def compliance_check(
-    request: ComplianceRequest,
-    session: Session = Depends(get_session),
-):
-    bidder = session.get(Bidder, request.bidder_id)
+def compliance_check(request: ComplianceRequest):
+    bidder = get_bidder(str(request.bidder_id))
 
     if not bidder:
-        return {
-            "error": "Bidder not found"
-        }
+        return {"error": "Bidder not found"}
 
-    result = calculate_compliance(
-        pan=bidder.pan,
-        gst=bidder.gst,
-        udyam=bidder.udyam,
-        oem=bidder.oem,
-        local_content=bidder.local_content,
-        blacklist_status=bidder.blacklist_status,
-    )
+    tender = get_tender(bidder.get("tender_id"))
 
-    # Remove previous compliance checks for this bidder
-    session.exec(
-        delete(ComplianceCheck).where(
-            ComplianceCheck.bidder_id == bidder.id
-        )
-    )
+    if not tender:
+        return {"error": "Upload a tender first"}
 
-    # Save each check to the database
-    for requirement, passed in result["checks"].items():
-        check = ComplianceCheck(
-            bidder_id=bidder.id,
-            requirement=requirement,
-            status="PASS" if passed else "FAIL",
-            score=(
-                {
-                    "PAN": 15,
-                    "GST": 20,
-                    "Udyam": 15,
-                    "OEM": 20,
-                    "Local Content": 20,
-                    "Blacklist": 10,
-                }.get(requirement, 0)
-                if passed
-                else 0
-            ),
-            reason=(
-                "Requirement satisfied"
-                if passed
-                else "Requirement failed"
-            ),
-        )
+    return full_report(bidder, tender)
 
-        session.add(check)
-
-    # Save audit log
-    audit = AuditLog(
-        action="COMPLIANCE_CHECK",
-        details=(
-            f"Bidder {bidder.id} checked. "
-            f"Score={result['score']}, "
-            f"Risk={result['risk']}"
-        ),
-    )
-
-    session.add(audit)
-    session.commit()
-
-    return result
 
 
 # -----------------------------
@@ -181,7 +127,7 @@ def get_report(
     # New path: a bidder uploaded through /bidder/upload (ids like "B-001")
     stored = get_bidder(bidder_id)
     if stored:
-        tender = get_tender()
+        tender = get_tender(stored.get("tender_id"))
         if not tender:
             return {"error": "Upload a tender first"}
         return full_report(stored, tender, use_ai=use_ai)

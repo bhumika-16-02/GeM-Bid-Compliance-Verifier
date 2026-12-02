@@ -206,48 +206,82 @@ FACTS:
 
 # ---------- main entry point ----------
 
+
+
 def build_report(bidder, tender, engine_result, use_ai=True):
-    """bidder + tender JSON (from our extractors) + Member B's engine result -> report."""
-    req_by_type = {r.get("type"): r for r in tender.get("requirements", [])}
+    """Build a report using the dynamic tender compliance results."""
 
     checks = []
-    for name, passed in engine_result["checks"].items():
-        t = canon(name)
-        if t not in CHECK_INFO:
-            continue
-        rule_name, rule_id, default_text = CHECK_INFO[t]
-        req = req_by_type.get(t, {})
-        requirement_text = req.get("text", default_text)
-        evidence, source = evidence_for(t, bidder, passed, requirement_text)
+    requirements = {
+        item.get("id"): item
+        for item in tender.get("requirements", [])
+    }
+
+    for item in engine_result.get("check_details", []):
+        requirement_id = item.get("requirement_id")
+        requirement = requirements.get(requirement_id, {})
+
+        status = item.get("status", "REVIEW")
+        actual = item.get("actual_value")
+        expected = item.get("expected_value")
+
+        evidence = (
+            f"Extracted value: {actual}. Expected value: {expected}."
+            if actual is not None
+            else "Required evidence was not found in the extracted bidder information."
+        )
+
+        evidence_required = item.get("evidence_required")
+        if evidence_required:
+            evidence += f" Evidence required: {evidence_required}."
+
+        source = "Evidence not identified"
+        field_name = item.get("field")
+
+        for document in bidder.get("documents", []):
+            fields = document.get("fields", {})
+            if field_name and field_name in fields:
+                source = document.get("source_file", source)
+                break
+
         checks.append({
-            "requirement_id": req.get("id", DEFAULT_IDS[t]),
-            "requirement": requirement_text,
-            "status": status_for(passed, get_doc(bidder, t)),
+            "requirement_id": requirement_id,
+            "requirement": item.get(
+                "requirement",
+                requirement.get("text", "Unknown requirement")
+            ),
+            "status": status,
+            "mandatory": item.get("mandatory", True),
             "evidence": evidence,
             "source": source,
-            "rule": rule_name,
-            "citation": cite(rule_id),
+            "rule": item.get("type", "OTHER"),
+            "expected_value": expected,
+            "actual_value": actual,
+            "source_pages": item.get("source_pages", []),
         })
 
     cross = cross_checks(bidder)
-    score, risk = engine_result["score"], engine_result["risk"]
 
-    flagged = any(c["status"] != "PASS" for c in checks) or any(
-        c["status"] != "PASS" for c in cross)
-    recommendation = "REVIEW" if flagged else "APPROVE"
+    score = engine_result.get("score", 0)
+    risk = engine_result.get("risk", "HIGH")
 
-    summary = None
-    if use_ai:
-        try:
-            summary = ai_summary(checks, cross, score, risk)
-        except Exception as e:
-            print(f"(AI summary unavailable: {str(e)[:80]}. Using the template.)")
-    if not summary:
-        summary = template_summary(checks, cross, risk)
+    passed = sum(1 for check in checks if check["status"] == "PASS")
+    total = len(checks)
+
+    if all(check["status"] == "PASS" for check in checks) and checks:
+        recommendation = "APPROVE"
+    else:
+        recommendation = "REVIEW"
+
+    summary = (
+        f"{passed} of {total} tender requirements passed. "
+        f"Compliance score: {score}%. Risk level: {risk}. "
+        "Final approval must be made by the procurement officer."
+    )
 
     return {
-        "bidder_id": bidder.get("bidder_id"),
-        "tender_id": tender.get("tender_id"),
+        "bidder_id": bidder.get("bidder_id", "Unknown"),
+        "tender_id": tender.get("tender_id", "Unknown"),
         "score": score,
         "risk": risk,
         "recommendation": recommendation,
@@ -255,6 +289,8 @@ def build_report(bidder, tender, engine_result, use_ai=True):
         "checks": checks,
         "cross_checks": cross,
     }
+
+
 
 
 def explain_compliance(result: dict) -> str:

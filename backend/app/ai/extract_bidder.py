@@ -170,27 +170,220 @@ def build_entry(source_file, text, entry):
     return {"doc_type": doc_type, "source_file": source_file,
             "confidence": confidence, "fields": fields}
 
-def extract_bidder(files, bidder_id="B-001"):
-    """files: list of (file_name, path_or_bytes). ONE AI call for all documents."""
-    items = [(name, read_pdf_text(src)) for name, src in files]
-    items.sort(key=lambda item: item[0])
 
-    raw = ask_json(build_batch_prompt(items), system=SYSTEM)
-    by_file = {str(d.get("source_file")): d for d in raw.get("documents", [])}
+def build_dynamic_batch_prompt(items):
+    """
+    Each item contains:
+    (filename, extracted_text, document_type, required_fields)
+    """
 
-    documents = [build_entry(name, text, by_file.get(name, {})) for name, text in items]
+    documents = []
 
-    # Company name: first one we can find, in this order of trust.
+    for filename, text, doc_type, fields in items:
+        field_list = ", ".join(fields) if fields else "document_evidence"
+
+        documents.append(
+            f"""
+FILE: {filename}
+EXPECTED DOCUMENT TYPE: {doc_type}
+FIELDS TO EXTRACT: {field_list}
+
+DOCUMENT TEXT:
+{text}
+"""
+        )
+
+    return f"""
+You extract information from bidder documents for government procurement.
+
+For EACH document:
+- Use the supplied expected document type.
+- Extract the requested fields from the document.
+- Return null when a field is not present.
+- Never invent information.
+- Preserve registration numbers and identifiers exactly.
+- For percentages, return only the numeric value.
+- For blacklist_status, return false only when the document
+  explicitly declares that the bidder is not blacklisted.
+- Return true only when it explicitly declares that the bidder
+  is blacklisted.
+- If the status is unclear, return null.
+
+Return ONLY valid JSON in this format:
+
+{{
+  "documents": [
+    {{
+      "source_file": "example.pdf",
+      "doc_type": "QUALITY_CERTIFICATE",
+      "fields": {{
+        "quality_certificate": "extracted value"
+      }}
+    }}
+  ]
+}}
+
+DOCUMENTS:
+{"".join(documents)}
+"""
+
+
+def build_dynamic_entry(source_file, text, entry, doc_type, required_fields):
+    """Build a document record, including previously unknown document types."""
+
+    if doc_type in DOC_FIELDS:
+        # Preserve the existing validation for known document types.
+        entry["doc_type"] = doc_type
+        return build_entry(source_file, text, entry)
+
+    raw_fields = entry.get("fields", {}) or {}
+    fields = {}
+    verified = 0
+
+    for name in required_fields:
+        value = normalize("text", raw_fields.get(name))
+        fields[name] = value
+
+        if value and verify("text", value, text):
+            verified += 1
+
+    confidence = (
+        round(verified / len(required_fields), 2)
+        if required_fields else 0.0
+    )
+
+    return {
+        "doc_type": doc_type,
+        "source_file": source_file,
+        "confidence": confidence,
+        "fields": fields,
+    }
+
+
+def extract_bidder(
+    files,
+    bidder_id="B-001",
+    tender_requirements=None,
+    doc_type_hints=None,
+):
+    """
+    Extract bidder documents using the requirements of the selected tender.
+    """
+
+    tender_requirements = tender_requirements or []
+    doc_type_hints = doc_type_hints or []
+
+    # Match tender requirements to their document types and fields.
+    fields_by_type = {}
+
+    for requirement in tender_requirements:
+        doc_type = str(
+            requirement.get("type", "OTHER")
+        ).strip().upper()
+
+        field = requirement.get("field")
+
+        if field:
+            fields_by_type.setdefault(doc_type, set()).add(
+                str(field).strip().lower()
+            )
+
+    items = []
+
+    for index, (filename, source) in enumerate(files):
+        text = read_pdf_text(source)
+
+        doc_type = (
+            doc_type_hints[index].strip().upper()
+            if index < len(doc_type_hints)
+            else "OTHER"
+        )
+
+        required_fields = list(
+            fields_by_type.get(doc_type, set())
+        )
+        if not required_fields:
+            for requirement in tender_requirements:
+                req_type = str(
+                    requirement.get("type", "")
+                ).strip().upper()
+
+                req_field = requirement.get("field")
+
+                if (
+                    req_field
+                    and (
+                        req_type == doc_type
+                        or str(req_field).strip().upper() == doc_type
+                    )
+                ):
+                    required_fields.append(str(req_field).strip().lower())
+
+        # Known document types retain their existing extraction schema.
+        if doc_type in DOC_FIELDS:
+            required_fields = list(DOC_FIELDS[doc_type])
+
+        if not required_fields:
+            required_fields = ["document_evidence"]
+
+        items.append(
+            (filename, text, doc_type, required_fields)
+        )
+
+    raw = ask_json(
+        build_dynamic_batch_prompt(items),
+        system=SYSTEM,
+    )
+
+    by_file = {
+        str(document.get("source_file")): document
+        for document in raw.get("documents", [])
+    }
+
+    documents = []
+
+    for filename, text, doc_type, required_fields in items:
+        entry = by_file.get(filename, {})
+
+        document = build_dynamic_entry(
+            filename,
+            text,
+            entry,
+            doc_type,
+            required_fields,
+        )
+
+        documents.append(document)
+
+    # Identify the company name using the existing known document fields.
     company = "Unknown bidder"
-    for doc_type, field in [("GST", "legal_name"), ("PAN", "name"),
-                            ("UDYAM", "enterprise_name"), ("OEM", "bidder_name")]:
-        found = next((d["fields"].get(field) for d in documents
-                      if d["doc_type"] == doc_type and d["fields"].get(field)), None)
+
+    for doc_type, field in [
+        ("GST", "legal_name"),
+        ("PAN", "name"),
+        ("UDYAM", "enterprise_name"),
+        ("OEM", "bidder_name"),
+    ]:
+        found = next(
+            (
+                doc["fields"].get(field)
+                for doc in documents
+                if doc["doc_type"] == doc_type
+                and doc["fields"].get(field)
+            ),
+            None,
+        )
+
         if found:
             company = found
             break
 
-    return {"bidder_id": bidder_id, "company_name": company, "documents": documents}
+    return {
+        "bidder_id": bidder_id,
+        "company_name": company,
+        "documents": documents,
+    }
+
 
 
 

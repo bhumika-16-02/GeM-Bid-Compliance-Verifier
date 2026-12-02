@@ -14,7 +14,7 @@ export async function saveBidderFields(bidder) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ documents: bidder.documents }),
   })
- if (!res.ok) throw await apiError(res)
+  if (!res.ok) throw await apiError(res)
   return res.json()
 }
 
@@ -60,18 +60,33 @@ export const DOC_TYPES = [
 ]
 
 // files = { PAN: File, GST: File, ... }
+
 export async function uploadBidderDocs(files, tenderId) {
   if (USE_MOCK) {
     await wait(1000)
     return bidderMock
   }
+
   const form = new FormData()
   form.append('tender_id', tenderId)
-  Object.entries(files).forEach(([type, file]) => form.append(type, file))
-  const res = await fetch('/api/bidder/upload', { method: 'POST', body: form })
-  if (!res.ok) throw new Error(`Bidder upload failed (${res.status})`)
+
+  Object.entries(files).forEach(([type, file]) => {
+    if (file) {
+      form.append('files', file)
+      form.append('doc_types', type)
+    }
+  })
+
+  const res = await fetch('/api/bidder/upload', {
+    method: 'POST',
+    body: form,
+  })
+
+  if (!res.ok) throw await apiError(res)
+
   return res.json()
 }
+
 
 // true = use mock JSON, false = call B's real backend
 export const USE_MOCK = false

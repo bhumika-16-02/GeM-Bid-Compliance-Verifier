@@ -1,3 +1,8 @@
+
+# Legacy default rules.
+# New compliance checks should use requirements extracted
+# from the uploaded tender, not this fixed dictionary.
+
 RULES = {
     "PAN": {
         "description": "Valid PAN card of the bidder",

@@ -1,9 +1,14 @@
+
 import json
 from pathlib import Path
 
 from app.ai.explain import build_report
 
-DEBARRED_FILE = Path(__file__).resolve().parents[3] / "data" / "mock_debarred.json"
+DEBARRED_FILE = (
+    Path(__file__).resolve().parents[3]
+    / "data"
+    / "mock_debarred.json"
+)
 
 
 def _field(bidder, doc_type, name):
@@ -14,51 +19,62 @@ def _field(bidder, doc_type, name):
 
 
 def is_debarred(bidder):
-    """Simulated check: is the bidder's GSTIN or PAN in data/mock_debarred.json?"""
+    """Prototype blacklist lookup using the local mock list."""
     try:
-        data = json.loads(DEBARRED_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return False
-    listed = {str(x).strip().upper() for x in data.get("debarred", [])}
-    ids = {
+        data = json.loads(
+            DEBARRED_FILE.read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    listed = {
+        str(value).strip().upper()
+        for value in data.get("debarred", [])
+    }
+
+    identifiers = {
         str(_field(bidder, "GST", "gstin") or "").strip().upper(),
         str(_field(bidder, "PAN", "pan_number") or "").strip().upper(),
     }
-    ids.discard("")
-    return bool(listed & ids)
+    identifiers.discard("")
+
+    if not identifiers:
+        return None
+
+    return bool(listed & identifiers)
 
 
 def engine_inputs(bidder):
-    """Bidder JSON -> the keyword arguments of Member B's calculate_compliance()."""
-    pct = _field(bidder, "LOCAL_CONTENT", "local_content_percent")
-    try:
-        pct = float(pct) if pct is not None else None
-    except ValueError:
-        pct = None
-    return {
-        "pan": _field(bidder, "PAN", "pan_number"),
-        "gst": _field(bidder, "GST", "gstin"),
-        "udyam": _field(bidder, "UDYAM", "udyam_number"),
-        "oem": _field(bidder, "OEM", "oem_name"),
-        "local_content": pct,
-        "blacklist_status": is_debarred(bidder),
-    }
+    """Flatten all extracted document fields for the rules engine."""
+    bidder_data = {}
+
+    for document in bidder.get("documents", []):
+        for name, value in document.get("fields", {}).items():
+            bidder_data[name.strip().lower()] = value
+
+    bidder_data["blacklist_status"] = is_debarred(bidder)
+
+    return bidder_data
 
 
 def full_report(bidder, tender, use_ai=True):
-    """bidder JSON + tender JSON -> final report. One call for the whole pipeline."""
-    from app.rules.engine import calculate_compliance  # Member B's engine
+    from app.rules.engine import calculate_compliance
 
-    result = calculate_compliance(**engine_inputs(bidder))
-    return build_report(bidder, tender, result, use_ai=use_ai)
+    requirements = tender.get("requirements", [])
 
+    if not requirements:
+        return {"error": "Tender has no extracted requirements"}
 
-if __name__ == "__main__":
-    import os
+    bidder_data = engine_inputs(bidder)
 
-    from app.ai.extract_bidder import extract_bidder
+    result = calculate_compliance(
+        tender_requirements=requirements,
+        bidder_data=bidder_data,
+    )
 
-    folder = "../data/demo_docs/abc"
-    pdfs = sorted(f for f in os.listdir(folder) if f.lower().endswith(".pdf"))
-    bidder = extract_bidder([(f, os.path.join(folder, f)) for f in pdfs])
-    print(engine_inputs(bidder))
+    return build_report(
+        bidder,
+        tender,
+        result,
+        use_ai=use_ai,
+    )

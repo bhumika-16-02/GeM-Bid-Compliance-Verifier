@@ -29,18 +29,23 @@ def _cache_path(system, prompt):
     return CACHE_DIR / f"{name}.json"
 
 
+    
 def ask_json(prompt, system=""):
-    """Send a prompt to the AI and return the answer as a Python dict/list."""
+    """Send a prompt to Gemini and return its JSON response."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     path = _cache_path(system, prompt)
 
-    # 1. Already asked before? Return the saved answer.
+    # 1. Try to use the cached response.
     if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            path.unlink(missing_ok=True)
 
-    # 2. Otherwise, ask the AI.
+    # 2. Ask Gemini if no valid cache exists.
     client = _get_client()
     response = None
+
     for attempt in range(5):
         try:
             response = client.models.generate_content(
@@ -52,29 +57,45 @@ def ask_json(prompt, system=""):
                 ),
             )
             break
+
         except Exception as e:
             msg = str(e)
+
             if "PerDay" in msg:
                 raise RuntimeError(
                     "Daily free quota used up for this model. "
                     "Switch GEMINI_MODEL or use another key."
                 ) from e
-            temporary = "503" in msg or "429" in msg or "UNAVAILABLE" in msg
+
+            temporary = (
+                "503" in msg or "429" in msg or "UNAVAILABLE" in msg
+            )
+
             if temporary and attempt < 4:
-                wait = 2 ** attempt * 3   # waits 3, 6, 12, 24 seconds
+                wait = 2 ** attempt * 3
                 print(f"AI busy, retrying in {wait}s... ({attempt + 1}/5)")
                 time.sleep(wait)
             else:
                 raise
 
-    # 3. Clean up and convert the text into real data.
-    text = response.text.strip()
-    text = text.replace("```json", "").replace("```", "").strip()
-    data = json.loads(text)
+    # 3. Validate the AI response.
+    text = (response.text or "").strip()
 
-    # 4. Save it so we never pay for this question again.
+    if not text:
+        raise RuntimeError("Gemini returned an empty response.")
+
+    text = text.replace("```json", "").replace("```", "").strip()
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise RuntimeError("Gemini returned invalid JSON.") from e
+
+    # 4. Save valid response in cache.
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
     return data
+
 
 
 if __name__ == "__main__":
