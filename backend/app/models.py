@@ -1,4 +1,6 @@
+
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from sqlmodel import Field, SQLModel, Session, create_engine
@@ -48,7 +50,64 @@ class AuditLog(SQLModel, table=True):
         default_factory=lambda: datetime.now(timezone.utc)
     )
 
-DATABASE_URL = "sqlite:///./gem_compliance.db"
+
+class UploadedTender(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tender_id: str = Field(index=True)
+    filename: str = ""
+    title: Optional[str] = None
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+
+class TenderRequirement(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tender_id: str = Field(index=True)
+    requirement_id: str
+    payload_json: str = "{}"
+
+
+class UploadedBidder(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bidder_id: str = Field(index=True)
+    tender_id: str = Field(index=True)
+    company_name: str
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+
+class UploadedDocument(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bidder_id: str = Field(index=True)
+    doc_type: str
+    source_file: str
+    confidence: float = 0
+    fields_json: str = "{}"
+
+
+class ComplianceReportRecord(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bidder_id: str = Field(index=True)
+    report_json: str
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+
+class OfficerDecision(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    bidder_id: str = Field(index=True)
+    decision: str
+    reason: Optional[str] = None
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+
+DB_PATH = Path(__file__).resolve().parent / "gem_compliance.db"
+DATABASE_URL = f"sqlite:///{DB_PATH.as_posix()}"
 
 engine = create_engine(
     DATABASE_URL,

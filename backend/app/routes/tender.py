@@ -1,30 +1,45 @@
-import fitz
-from fastapi import APIRouter, File, UploadFile
 
+import fitz
+
+from fastapi import APIRouter, File, UploadFile, HTTPException
 
 from app.ai.extract_tender import extract_tender
 from app.ai.store import save_tender
+
+
 router = APIRouter(prefix="/tender", tags=["Tender"])
 
 
 @router.post("/upload")
 async def upload_tender(file: UploadFile = File(...)):
+    if not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Please upload a PDF tender document",
+        )
+
     contents = await file.read()
 
-    # Read the uploaded PDF so the backend verifies that
-    # the uploaded file can actually be processed.
     try:
         document = fitz.open(stream=contents, filetype="pdf")
         text = "\n".join(page.get_text() for page in document)
         document.close()
-    except Exception:
-        return {
-            "error": "Unable to read the uploaded PDF"
-        }
 
-    if not text.strip():
-        return {
-            "error": "The uploaded PDF contains no readable text"
-        }
+        if not text.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="The PDF contains no readable text",
+            )
 
-    return save_tender(extract_tender(contents))
+        tender = extract_tender(contents)
+        tender["filename"] = file.filename
+
+        return save_tender(tender)
+
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unable to process tender PDF: {str(exc)}",
+        )

@@ -1,5 +1,11 @@
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import (
+    APIRouter,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+)
 from pydantic import BaseModel
 
 from app.ai.extract_bidder import extract_bidder
@@ -10,6 +16,7 @@ from app.ai.store import (
     update_documents,
 )
 
+
 router = APIRouter(prefix="/bidder", tags=["Bidder"])
 
 
@@ -18,16 +25,21 @@ class BidderFieldsUpdate(BaseModel):
 
 
 @router.put("/{bidder_id}/fields")
-async def update_bidder_fields(bidder_id: str, data: BidderFieldsUpdate):
+async def update_bidder_fields(
+    bidder_id: str,
+    data: BidderFieldsUpdate,
+):
     updated = update_documents(bidder_id, data.documents)
 
-    if updated is None:
-        raise HTTPException(status_code=404, detail="Bidder not found")
+    if not updated:
+        raise HTTPException(
+            status_code=404,
+            detail="Bidder not found",
+        )
 
     return {
         "ok": True,
-        "bidder_id": bidder_id,
-        "documents": updated["documents"],
+        "bidder": updated,
     }
 
 
@@ -40,12 +52,15 @@ async def upload_bidder_documents(
     tender = get_tender(tender_id)
 
     if tender is None:
-        raise HTTPException(status_code=404, detail="Tender not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Tender not found. Upload the tender first.",
+        )
 
     if len(files) != len(doc_types):
         raise HTTPException(
             status_code=400,
-            detail="Each uploaded file must have a document type",
+            detail="Each uploaded file must have a document type.",
         )
 
     requirements = tender.get("requirements", [])
@@ -53,7 +68,7 @@ async def upload_bidder_documents(
     if not requirements:
         raise HTTPException(
             status_code=400,
-            detail="Tender has no extracted requirements",
+            detail="No tender requirements found.",
         )
 
     to_extract = []
@@ -63,7 +78,7 @@ async def upload_bidder_documents(
         if not uploaded_file.filename.lower().endswith(".pdf"):
             raise HTTPException(
                 status_code=400,
-                detail=f"{uploaded_file.filename}: only PDF files are supported",
+                detail="Only PDF documents are supported.",
             )
 
         contents = await uploaded_file.read()
@@ -71,17 +86,11 @@ async def upload_bidder_documents(
         if not contents:
             raise HTTPException(
                 status_code=400,
-                detail=f"{uploaded_file.filename} is empty",
+                detail=f"{uploaded_file.filename} is empty.",
             )
 
         to_extract.append((uploaded_file.filename, contents))
         accepted_types.append(doc_type.strip().upper())
-
-    if not to_extract:
-        raise HTTPException(
-            status_code=400,
-            detail="Upload at least one bidder document",
-        )
 
     bidder = extract_bidder(
         to_extract,
